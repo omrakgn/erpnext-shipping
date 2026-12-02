@@ -254,6 +254,33 @@ def build_po_no_dn_index() -> dict:
 	return index
 
 
+def build_dn_own_po_no_index() -> dict:
+	"""{normalised po_no -> set(delivery note names)} from the Delivery Note's own
+	`po_no`, for notes none of whose rows points at a Sales Order (the item was
+	changed on the note, so the order link is gone but the number is still on the
+	header). Asked only when the Sales Order index has no answer, so a line that
+	matched before still matches the same note."""
+	rows = frappe.db.sql(
+		"""
+		select dn.po_no as po_no, dn.name as dn
+		from `tabDelivery Note` dn
+		where ifnull(dn.po_no, '') != '' and dn.docstatus < 2
+			and not exists (
+				select 1 from `tabDelivery Note Item` dni
+				where dni.parent = dn.name and ifnull(dni.against_sales_order, '') != ''
+			)
+		""",
+		as_dict=True,
+	)
+	index = {}
+	for r in rows:
+		key = (r.po_no or "").strip().lower()
+		if not key:
+			continue
+		index.setdefault(key, set()).add(r.dn)
+	return index
+
+
 def _dn_tracking_fields():
 	"""Configured Delivery Note fieldname(s) holding a tracking number — both the
 	normal outbound field and the return field. Names differ between systems, so
@@ -313,7 +340,11 @@ def build_dn_tracking_index():
 
 def build_match_context():
 	"""Build the lookup indexes used by match_entry once per import run."""
-	return {"po": build_po_no_dn_index(), "track": build_dn_tracking_index()}
+	return {
+		"po": build_po_no_dn_index(),
+		"po_dn": build_dn_own_po_no_index(),
+		"track": build_dn_tracking_index(),
+	}
 
 
 def _disambiguate_dns(dns):
@@ -382,19 +413,20 @@ def match_entry(parcel_number, reference_1, ctx=None):
 	# 3) Order number -> Sales Order po_no
 	ref = (reference_1 or "").strip()
 	if ref:
-		po_index = ctx.get("po") or {}
 		# po_no bazen "#1240" bazen "1240" olarak saklanır (Shopify sipariş adı).
 		candidates = [ref.lower()]
 		stripped = ref.lstrip("#").strip().lower()
 		if stripped and stripped != ref.lower():
 			candidates.append(stripped)
-		for key in candidates:
-			dns = po_index.get(key)
-			if dns:
-				dn = _disambiguate_dns(dns)
-				if dn:
-					return _shipment_for_dn(dn), dn, "order"
-				return None, None, "ambiguous"
+		# Önce sipariş üzerinden; yalnız orada yoksa irsaliyenin kendi numarası.
+		for po_index in (ctx.get("po") or {}, ctx.get("po_dn") or {}):
+			for key in candidates:
+				dns = po_index.get(key)
+				if dns:
+					dn = _disambiguate_dns(dns)
+					if dn:
+						return _shipment_for_dn(dn), dn, "order"
+					return None, None, "ambiguous"
 	return None, None, "none"
 
 

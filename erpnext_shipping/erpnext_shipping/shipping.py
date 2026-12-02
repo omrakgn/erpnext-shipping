@@ -996,10 +996,19 @@ def set_shipment_description(doc, method=None):
 
 
 def get_shipment_po_no(shipment_doc):
-	"""Shipment'a bağlı Delivery Note -> Sales Order -> po_no (Customer's PO No)."""
+	"""Shipment'a bağlı Delivery Note -> Sales Order -> po_no (Customer's PO No).
+
+	Sipariş yolu hiçbir şey vermezse irsaliyenin kendi `po_no`'su: ürün irsaliyede
+	değiştirildiğinde (takas) yeni satırın sipariş bağı olmuyor, ama başlıktaki
+	numara duruyor. Sıra bilerek böyle: irsaliye birkaç siparişten kurulduysa
+	başlığında numaralar birleşik yazabilir, o yüzden sipariş yolu çalıştığı
+	sürece ona dokunulmuyor (2026-12-02).
+	"""
+	dns = []
 	for dn_row in shipment_doc.get("shipment_delivery_note") or []:
 		if not dn_row.delivery_note:
 			continue
+		dns.append(dn_row.delivery_note)
 		so_rows = frappe.get_all(
 			"Delivery Note Item",
 			filters={"parent": dn_row.delivery_note, "against_sales_order": ["!=", ""]},
@@ -1010,6 +1019,10 @@ def get_shipment_po_no(shipment_doc):
 			po_no = frappe.db.get_value("Sales Order", so_rows[0].against_sales_order, "po_no")
 			if po_no:
 				return po_no
+	for dn in dns:
+		po_no = (frappe.db.get_value("Delivery Note", dn, "po_no") or "").strip()
+		if po_no:
+			return po_no
 	return None
 
 
@@ -1026,7 +1039,7 @@ def fulfill_sendcloud_order(shipment, sendcloud_order_id=None):
 	po_no = get_shipment_po_no(shipment_doc)
 	if not po_no:
 		frappe.throw(
-			_("No Customer's Purchase Order (po_no) found on the linked Sales Order(s).")
+			_("No Customer's Purchase Order (po_no) found on the linked Sales Order(s) or on the Delivery Note.")
 		)
 
 	sendcloud = SendCloudUtils()
@@ -1223,7 +1236,9 @@ def sync_sendcloud_label(shipment):
 	shipment_doc = frappe.get_doc("Shipment", shipment)
 	po_no = get_shipment_po_no(shipment_doc)
 	if not po_no:
-		frappe.throw(_("No Customer's Purchase Order (po_no) found on the linked Sales Order(s)."))
+		frappe.throw(
+			_("No Customer's Purchase Order (po_no) found on the linked Sales Order(s) or on the Delivery Note.")
+		)
 
 	# Bir gönderi SendCloud'da boyut/ağırlık nedeniyle birden çok label'a bölünmüş
 	# olabilir; hepsi aynı order_number'a bağlı. Tüm aktif parcel'ları çekip

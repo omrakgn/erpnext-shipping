@@ -2648,6 +2648,10 @@ class SendCloudUtils:
 							else:
 								order_number = so.name
 							break
+					# Hiçbir satır siparişe bağlı değil (ürün irsaliyede değiştirildi):
+					# irsaliyenin kendi numarası.
+					if not order_number and (delivery_note.get("po_no") or "").strip():
+						order_number = delivery_note.po_no.strip()
 
 				for item in delivery_note.items:
 					if not item.item_code:
